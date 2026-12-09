@@ -16,7 +16,9 @@ export class ChatGPTAdapter extends BaseAdapter {
       doc.querySelector('[data-testid^="conversation-turn"]') !== null ||
       doc.querySelector('[data-turn="user"], [data-turn="assistant"]') !== null ||
       doc.querySelector('.agent-turn, .user-turn') !== null ||
-      doc.querySelector('#prompt-textarea') !== null;
+      doc.querySelector('#prompt-textarea') !== null ||
+      doc.querySelector('[data-testid="conversation-turn-"]') !== null ||
+      doc.querySelector('div[class*="conversation-turn"]') !== null;
 
     return isUrlMatch || hasDomSignatures;
   }
@@ -29,40 +31,26 @@ export class ChatGPTAdapter extends BaseAdapter {
 
     // 1. Direct message author role and modern 2024-2026 turn wrappers
     const modernTurns = Array.from(
-      doc.querySelectorAll('[data-message-author-role], .agent-turn, .user-turn, [data-message-id]')
-    ) as HTMLElement[];
-
-    // Also include 2025/2026 turn containers that may not carry [data-message-author-role] on every turn
-    const explicitTurns = Array.from(
-      doc.querySelectorAll('[data-testid^="conversation-turn"], [data-turn="user"], [data-turn="assistant"]')
+      doc.querySelectorAll(
+        '[data-message-author-role], .agent-turn, .user-turn, [data-message-id], [data-testid^="conversation-turn"], [data-turn="user"], [data-turn="assistant"], div[class*="conversation-turn"]'
+      )
     ) as HTMLElement[];
 
     if (modernTurns.length > 0) {
       turnElements = [...modernTurns];
-      // Add any explicit turn container that does NOT already contain or sit inside a modernTurn
-      for (const turn of explicitTurns) {
-        const overlapsModern = modernTurns.some(
-          (m) => m === turn || turn.contains(m) || m.contains(turn)
-        );
-        if (!overlapsModern) {
-          turnElements.push(turn);
-        }
-      }
-      // Preserve document order if combined (4 = DOCUMENT_POSITION_FOLLOWING, 2 = DOCUMENT_POSITION_PRECEDING)
-      if (turnElements.length > modernTurns.length) {
-        turnElements.sort((a, b) => {
-          const pos = a.compareDocumentPosition(b);
-          if (pos & 4) return -1;
-          if (pos & 2) return 1;
-          return 0;
-        });
-      }
+      // Preserve document order
+      turnElements.sort((a, b) => {
+        const pos = a.compareDocumentPosition(b);
+        if (pos & 4) return -1;
+        if (pos & 2) return 1;
+        return 0;
+      });
     }
 
     // 2. Official conversation-turn container articles
     if (turnElements.length === 0) {
       const turns = Array.from(
-        doc.querySelectorAll('article, [data-testid^="conversation-turn"], [data-turn], div[class*="conversation-turn"]')
+        doc.querySelectorAll('article, [data-testid], div[class*="turn"], div[class*="message"]')
       ) as HTMLElement[];
       if (turns.length > 0) {
         turnElements = turns;
@@ -76,7 +64,7 @@ export class ChatGPTAdapter extends BaseAdapter {
       ) as HTMLElement[];
     }
 
-    // Deduplicate nested elements
+    // Deduplicate nested elements (keep outermost only)
     const deduplicated = turnElements.filter((el) => {
       return !turnElements.some((other) => other !== el && other.contains(el));
     });

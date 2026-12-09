@@ -42,10 +42,11 @@ if (window === window.top && !globalWin.__CONTEXTBRIDGE_CONTENT_LOADED__) {
           const adapter = getAdapterForCurrentPage(window.location.href, document);
           let conversation = await adapter.getConversation(document);
 
-          // ChatGPT and modern SPAs may still be hydrating React turns shortly after load/navigation
+          // ChatGPT and modern SPAs may still be hydrating React turns shortly after load/navigation.
+          // Retry with increasing delays to give React time to render messages.
           if (conversation.messages.length === 0 && adapter.id === 'chatgpt') {
-            for (let retry = 0; retry < 3; retry++) {
-              await sleep(250);
+            for (let retry = 0; retry < 6; retry++) {
+              await sleep(400 * (retry + 1)); // 400ms, 800ms, 1.2s, 1.6s, 2s, 2.4s
               conversation = await adapter.getConversation(document);
               if (conversation.messages.length > 0) break;
             }

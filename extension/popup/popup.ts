@@ -33,6 +33,7 @@ document.addEventListener('DOMContentLoaded', () => {
   loadStoredBundle();
   inspectActiveTab();
   registerTabListeners();
+  initRescanButton();
 });
 
 /**
@@ -48,6 +49,36 @@ function registerTabListeners() {
   chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
     if (tabId === activeTabId && (changeInfo.status === 'complete' || changeInfo.url)) {
       inspectActiveTab();
+    }
+  });
+}
+
+/**
+ * Manual re-scan: force re-extraction of the active chat (useful when ChatGPT SPA
+ * hasn't finished hydrating messages yet).
+ */
+function initRescanButton() {
+  const btnRescan = document.getElementById('btn-rescan');
+  if (!btnRescan) return;
+
+  btnRescan.addEventListener('click', async () => {
+    if (!activeTabId) {
+      showStatus('No active tab to re-scan.', 'error');
+      return;
+    }
+
+    // Reset current conversation so ensureConversation re-extracts
+    currentConversation = null;
+
+    const res = await extractFromTab(activeTabId, activeTabUrl);
+    handleExtractionResponse(res, activeTabUrl);
+
+    if (res?.success && res.conversation && res.conversation.messages.length > 0) {
+      showStatus(`Re-scanned: ${res.conversation.messages.length} messages found.`, 'success');
+    } else if (res?.success) {
+      showStatus('Re-scan complete — no messages found yet. Try again in a few seconds.', 'info');
+    } else {
+      showStatus('Re-scan failed — content script may not be running on this tab.', 'error');
     }
   });
 }
