@@ -126,6 +126,44 @@ export function signToken(user) { return jwt.sign(user, 'secret'); }</code></pre
     expect(conv.messages[1].content[0].text).toContain('If it shows 0 paid');
   });
 
+  it('should handle data-turn containers, strip sr-only labels, and preserve multi-markdown + attachment siblings', async () => {
+    const turnHtml = `
+      <!DOCTYPE html>
+      <html>
+        <head><title>Architecture Review - ChatGPT</title></head>
+        <body>
+          <article data-testid="conversation-turn-1" data-turn="user">
+            <h5 class="sr-only">You said:</h5>
+            <div class="attachment-chip" data-testid="attachment-item">
+              <span class="file-name">spec.pdf</span>
+            </div>
+            <div class="whitespace-pre-wrap">Review this spec please.</div>
+          </article>
+          <article data-testid="conversation-turn-2" data-turn="assistant">
+            <h6 class="sr-only">ChatGPT said:</h6>
+            <div data-message-author-role="assistant">
+              <div class="markdown"><p>First section analysis.</p></div>
+              <div class="markdown"><p>Second section recommendations.</p></div>
+            </div>
+          </article>
+        </body>
+      </html>
+    `;
+    const turnDoc = new JSDOM(turnHtml, { url: 'https://chatgpt.com/c/turn-2026' }).window.document;
+    const conv = await adapter.getConversation(turnDoc);
+
+    expect(conv.messages).toHaveLength(2);
+    expect(conv.messages[0].role).toBe('user');
+    expect(conv.messages[0].rawText).not.toContain('You said:');
+    expect(conv.messages[0].content.some((b) => b.type === 'attachment' && b.metadata?.fileName === 'spec.pdf')).toBe(true);
+    expect(conv.messages[0].rawText).toContain('Review this spec please.');
+
+    expect(conv.messages[1].role).toBe('assistant');
+    expect(conv.messages[1].rawText).not.toContain('ChatGPT said:');
+    expect(conv.messages[1].rawText).toContain('First section analysis.');
+    expect(conv.messages[1].rawText).toContain('Second section recommendations.');
+  });
+
   it('should extract uploaded file attachments, chips, and previews without tofu glyphs', async () => {
     const attachmentHtml = `
       <!DOCTYPE html>

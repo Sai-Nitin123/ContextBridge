@@ -78,10 +78,11 @@ export abstract class BaseAdapter implements AIAdapter {
       }
     });
 
-    // 2. Remove non-content UI noise (copy buttons, feedback widgets, action toolbars, SVGs)
+    // 2. Remove non-content UI noise (copy buttons, feedback widgets, action toolbars, SVGs, sr-only labels)
     const noiseSelectors = [
       'button',
       'svg',
+      '.sr-only',
       '[aria-label*="Copy"]',
       '.copy-button',
       '[role="toolbar"]',

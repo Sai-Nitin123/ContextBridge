@@ -13,9 +13,10 @@ export class ChatGPTAdapter extends BaseAdapter {
     const hasDomSignatures =
       doc.querySelector('[data-message-author-role]') !== null ||
       doc.querySelector('[data-message-id]') !== null ||
+      doc.querySelector('[data-testid^="conversation-turn"]') !== null ||
+      doc.querySelector('[data-turn="user"], [data-turn="assistant"]') !== null ||
       doc.querySelector('.agent-turn, .user-turn') !== null ||
-      doc.querySelector('#prompt-textarea') !== null ||
-      doc.querySelector('article[data-testid^="conversation-turn"]') !== null;
+      doc.querySelector('#prompt-textarea') !== null;
 
     return isUrlMatch || hasDomSignatures;
   }
@@ -30,14 +31,38 @@ export class ChatGPTAdapter extends BaseAdapter {
     const modernTurns = Array.from(
       doc.querySelectorAll('[data-message-author-role], .agent-turn, .user-turn, [data-message-id]')
     ) as HTMLElement[];
+
+    // Also include 2025/2026 turn containers that may not carry [data-message-author-role] on every turn
+    const explicitTurns = Array.from(
+      doc.querySelectorAll('[data-testid^="conversation-turn"], [data-turn="user"], [data-turn="assistant"]')
+    ) as HTMLElement[];
+
     if (modernTurns.length > 0) {
-      turnElements = modernTurns;
+      turnElements = [...modernTurns];
+      // Add any explicit turn container that does NOT already contain or sit inside a modernTurn
+      for (const turn of explicitTurns) {
+        const overlapsModern = modernTurns.some(
+          (m) => m === turn || turn.contains(m) || m.contains(turn)
+        );
+        if (!overlapsModern) {
+          turnElements.push(turn);
+        }
+      }
+      // Preserve document order if combined (4 = DOCUMENT_POSITION_FOLLOWING, 2 = DOCUMENT_POSITION_PRECEDING)
+      if (turnElements.length > modernTurns.length) {
+        turnElements.sort((a, b) => {
+          const pos = a.compareDocumentPosition(b);
+          if (pos & 4) return -1;
+          if (pos & 2) return 1;
+          return 0;
+        });
+      }
     }
 
     // 2. Official conversation-turn container articles
     if (turnElements.length === 0) {
       const turns = Array.from(
-        doc.querySelectorAll('article, [data-testid^="conversation-turn"], div[class*="conversation-turn"]')
+        doc.querySelectorAll('article, [data-testid^="conversation-turn"], [data-turn], div[class*="conversation-turn"]')
       ) as HTMLElement[];
       if (turns.length > 0) {
         turnElements = turns;
@@ -75,12 +100,13 @@ export class ChatGPTAdapter extends BaseAdapter {
     }
 
     const title = this.extractTitle(doc, messages);
+    const currentUrl = doc.defaultView?.location.href || doc.URL || '';
 
     return {
-      id: this.extractConversationId(doc.defaultView?.location.href || ''),
+      id: this.extractConversationId(currentUrl),
       title,
       platform: 'chatgpt',
-      url: doc.defaultView?.location.href,
+      url: currentUrl || undefined,
       messages,
       metadata: {
         title,
@@ -232,6 +258,11 @@ export class ChatGPTAdapter extends BaseAdapter {
     if (authorRole === 'user') return 'user';
     if (authorRole === 'assistant') return 'assistant';
 
+    // Check data-turn attribute on element or ancestor turn wrapper
+    const dataTurn = element.getAttribute('data-turn') || element.closest('[data-turn]')?.getAttribute('data-turn');
+    if (dataTurn === 'user') return 'user';
+    if (dataTurn === 'assistant') return 'assistant';
+
     // Check inner role attributes
     const childRole = element.querySelector('[data-message-author-role]');
     if (childRole) {
@@ -261,8 +292,19 @@ export class ChatGPTAdapter extends BaseAdapter {
   }
 
   private findContentContainer(element: HTMLElement): HTMLElement {
-    const markdown = element.querySelector('.markdown') as HTMLElement | null;
-    if (markdown) return markdown;
+    // If element contains attachments or multiple .markdown blocks, keep the full container
+    const hasAttachments =
+      element.querySelector('[data-testid*="attachment"], [data-testid*="file"], [class*="attachment"], img[alt]:not([class*="avatar"])') !== null;
+    const markdownBlocks = element.querySelectorAll('.markdown');
+
+    if (hasAttachments || markdownBlocks.length > 1) {
+      const roleContainer = element.querySelector('[data-message-author-role]') as HTMLElement | null;
+      return roleContainer || element;
+    }
+
+    if (markdownBlocks.length === 1) {
+      return markdownBlocks[0] as HTMLElement;
+    }
 
     const userText = element.querySelector('.whitespace-pre-wrap') as HTMLElement | null;
     if (userText) return userText;
