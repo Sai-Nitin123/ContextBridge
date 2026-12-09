@@ -26,6 +26,17 @@
   },
   "content_scripts": [
     {
+      "matches": [
+        "*://chatgpt.com/*",
+        "*://chat.openai.com/*",
+        "*://*.chatgpt.com/*",
+        "*://*.openai.com/*"
+      ],
+      "js": ["content/content.js"],
+      "run_at": "document_end",
+      "all_frames": false
+    },
+    {
       "matches": ["<all_urls>"],
       "js": ["content/content.js"],
       "run_at": "document_end",

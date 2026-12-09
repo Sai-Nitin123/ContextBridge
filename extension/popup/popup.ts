@@ -38,6 +38,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 /**
  * Keep Side Panel / Popout synced when user switches tabs or navigates in ChatGPT SPA
+ * ALSO listen for CONVERSATION_UPDATED from MutationObserver
  */
 function registerTabListeners() {
   if (typeof chrome === 'undefined' || !chrome.tabs) return;
@@ -51,11 +52,23 @@ function registerTabListeners() {
       inspectActiveTab();
     }
   });
+
+  // Listen for passive updates from content script's MutationObserver
+  chrome.runtime.onMessage.addListener((request) => {
+    if (request.type === 'CONVERSATION_UPDATED' && request.url === activeTabUrl) {
+      console.log('[ContextBridge] Received CONVERSATION_UPDATED, re-extracting...');
+      currentConversation = null; // Force fresh extraction
+      if (activeTabId !== null) {
+        extractFromTab(activeTabId, activeTabUrl).then((res) => {
+          if (res) handleExtractionResponse(res, activeTabUrl);
+        });
+      }
+    }
+  });
 }
 
 /**
- * Manual re-scan: force re-extraction of the active chat (useful when ChatGPT SPA
- * hasn't finished hydrating messages yet).
+ * Manual re-scan: force re-extraction AND force content script re-injection
  */
 function initRescanButton() {
   const btnRescan = document.getElementById('btn-rescan');
@@ -67,9 +80,30 @@ function initRescanButton() {
       return;
     }
 
-    // Reset current conversation so ensureConversation re-extracts
-    currentConversation = null;
+    // 1. Reset content script state on the page (forces fresh extraction)
+    try {
+      await chrome.tabs.sendMessage(activeTabId, { type: 'RESET_CONTENT_SCRIPT' }, { frameId: 0 });
+    } catch {
+      // Ignore if content script not there
+    }
 
+    // 2. Re-inject content script via scripting API (guaranteed fresh)
+    if (typeof chrome.scripting !== 'undefined' && chrome.scripting.executeScript) {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: activeTabId, frameIds: [0] },
+          files: ['content/content.js'],
+        });
+        console.log('[ContextBridge] Content script force re-injected via scripting API');
+      } catch (err) {
+        console.warn('[ContextBridge] Force re-inject failed:', err);
+      }
+    }
+
+    // 3. Wait for injection to settle, then extract
+    await new Promise((r) => setTimeout(r, 500));
+    
+    currentConversation = null;
     const res = await extractFromTab(activeTabId, activeTabUrl);
     handleExtractionResponse(res, activeTabUrl);
 
@@ -156,18 +190,20 @@ async function extractFromTab(tabId: number, tabUrl?: string): Promise<Extractio
 
   let injectedOnce = false;
 
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
     const { response, lastError } = await sendMessageToTopFrame<ExtractionResponse>(tabId, {
       type: 'EXTRACT_CONVERSATION',
     });
 
     if (response && response.success) {
       const msgCount = response.conversation?.messages?.length ?? 0;
-      if (msgCount > 0 || attempt === 2) {
+      console.log('[Popup] Extraction attempt', attempt + 1, ':', msgCount, 'messages');
+      
+      if (msgCount > 0 || attempt === 3) {
         return response;
       }
-      // ChatGPT SPA may still be hydrating DOM turns — wait briefly and re-query without re-injecting
-      await new Promise((r) => setTimeout(r, 350));
+      // ChatGPT SPA may still be hydrating DOM turns — wait briefly and re-query
+      await new Promise((r) => setTimeout(r, 500));
       continue;
     }
 
@@ -180,14 +216,15 @@ async function extractFromTab(tabId: number, tabUrl?: string): Promise<Extractio
             files: ['content/content.js'],
           });
           injectedOnce = true;
+          console.log('[Popup] Content script injected via scripting API');
         } catch (err) {
-          console.warn('[ContextBridge] Dynamic script injection failed:', err);
+          console.warn('[Popup] Dynamic script injection failed:', err);
           return response;
         }
       }
     }
 
-    const delay = 250 * Math.pow(2, attempt);
+    const delay = 300 * Math.pow(2, attempt);
     await new Promise((r) => setTimeout(r, delay));
   }
 

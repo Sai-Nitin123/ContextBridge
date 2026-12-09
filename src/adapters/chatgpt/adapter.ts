@@ -1,24 +1,52 @@
 import { BaseAdapter } from '../base/adapter';
 import { Conversation, Message, Role } from '../../types/conversation';
 
+function deepQuerySelectorAll(root: Document | ShadowRoot | Element, selector: string): Element[] {
+  const results: Element[] = [];
+  const elements = root.querySelectorAll(selector);
+  results.push(...Array.from(elements));
+  
+  // Recursively search Shadow DOM
+  const allElements = root.querySelectorAll('*');
+  for (const el of Array.from(allElements)) {
+    if (el.shadowRoot) {
+      results.push(...deepQuerySelectorAll(el.shadowRoot, selector));
+    }
+  }
+  return results;
+}
+
+function deepQuerySelector(root: Document | ShadowRoot | Element, selector: string): Element | null {
+  const direct = root.querySelector(selector);
+  if (direct) return direct;
+  
+  const allElements = root.querySelectorAll('*');
+  for (const el of Array.from(allElements)) {
+    if (el.shadowRoot) {
+      const found = deepQuerySelector(el.shadowRoot, selector);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 export class ChatGPTAdapter extends BaseAdapter {
   readonly id = 'chatgpt';
   readonly name = 'ChatGPT';
 
   detect(url = window.location.href, doc: Document = document): boolean {
-    const isUrlMatch =
-      url.includes('chatgpt.com') ||
-      url.includes('chat.openai.com') ||
-      url.includes('oaistatic.com');
-    const hasDomSignatures =
-      doc.querySelector('[data-message-author-role]') !== null ||
-      doc.querySelector('[data-message-id]') !== null ||
-      doc.querySelector('[data-testid^="conversation-turn"]') !== null ||
-      doc.querySelector('[data-turn="user"], [data-turn="assistant"]') !== null ||
-      doc.querySelector('.agent-turn, .user-turn') !== null ||
-      doc.querySelector('#prompt-textarea') !== null ||
-      doc.querySelector('[data-testid="conversation-turn-"]') !== null ||
-      doc.querySelector('div[class*="conversation-turn"]') !== null;
+    const isUrlMatch = url.includes('chatgpt.com') || url.includes('chat.openai.com') || url.includes('oaistatic.com');
+    
+    // Check both light DOM and Shadow DOM
+    const hasDomSignatures = 
+      deepQuerySelector(doc, '[data-message-author-role]') !== null ||
+      deepQuerySelector(doc, '[data-message-id]') !== null ||
+      deepQuerySelector(doc, '[data-testid^="conversation-turn"]') !== null ||
+      deepQuerySelector(doc, '[data-turn="user"], [data-turn="assistant"]') !== null ||
+      deepQuerySelector(doc, '.agent-turn, .user-turn') !== null ||
+      deepQuerySelector(doc, '#prompt-textarea') !== null ||
+      deepQuerySelector(doc, 'div[class*="conversation-turn"]') !== null ||
+      deepQuerySelector(doc, 'div[class*="group/conversation-turn"]') !== null;
 
     return isUrlMatch || hasDomSignatures;
   }
@@ -26,48 +54,53 @@ export class ChatGPTAdapter extends BaseAdapter {
   async getConversation(doc: Document = document): Promise<Conversation> {
     const messages: Message[] = [];
 
-    // Prioritized candidate turn selectors for ChatGPT's evolving DOM
-    let turnElements: HTMLElement[] = [];
+    // Comprehensive turn selectors covering all known ChatGPT DOM patterns (2024-2025)
+    const TURN_SELECTORS = [
+      // Modern 2024-2025 patterns
+      '[data-message-author-role]',
+      '[data-testid^="conversation-turn"]',
+      '[data-turn="user"]',
+      '[data-turn="assistant"]',
+      'div[class*="conversation-turn"]',
+      'div[class*="group/conversation-turn"]',
+      '.agent-turn',
+      '.user-turn',
+      '[data-message-id]',
+      
+      // Article/wrapper patterns
+      'article[data-testid]',
+      'div[class*="turn"]',
+      'div[class*="message"]',
+      
+      // Legacy/fallback
+      '.text-message',
+      '.markdown',
+      'div[class*="text-message"]',
+    ].join(', ');
 
-    // 1. Direct message author role and modern 2024-2026 turn wrappers
-    const modernTurns = Array.from(
-      doc.querySelectorAll(
-        '[data-message-author-role], .agent-turn, .user-turn, [data-message-id], [data-testid^="conversation-turn"], [data-turn="user"], [data-turn="assistant"], div[class*="conversation-turn"]'
-      )
-    ) as HTMLElement[];
+    // Search both light DOM and Shadow DOM
+    let turnElements = deepQuerySelectorAll(doc, TURN_SELECTORS) as HTMLElement[];
 
-    if (modernTurns.length > 0) {
-      turnElements = [...modernTurns];
-      // Preserve document order
-      turnElements.sort((a, b) => {
-        const pos = a.compareDocumentPosition(b);
-        if (pos & 4) return -1;
-        if (pos & 2) return 1;
-        return 0;
-      });
-    }
-
-    // 2. Official conversation-turn container articles
-    if (turnElements.length === 0) {
-      const turns = Array.from(
-        doc.querySelectorAll('article, [data-testid], div[class*="turn"], div[class*="message"]')
-      ) as HTMLElement[];
-      if (turns.length > 0) {
-        turnElements = turns;
-      }
-    }
-
-    // 3. Fallback: message rows and bubbles
-    if (turnElements.length === 0) {
-      turnElements = Array.from(
-        doc.querySelectorAll('.text-message, .markdown, div[class*="text-message"], div[class*="conversation-turn"]')
-      ) as HTMLElement[];
-    }
-
-    // Deduplicate nested elements (keep outermost only)
+    // Deduplicate: keep only outermost elements
     const deduplicated = turnElements.filter((el) => {
       return !turnElements.some((other) => other !== el && other.contains(el));
     });
+
+    // Sort by document order (including Shadow DOM order approximation)
+    deduplicated.sort((a, b) => {
+      const pos = a.compareDocumentPosition(b);
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+      if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+      return 0;
+    });
+
+    console.log('[ChatGPTAdapter] Found turn elements:', deduplicated.length, deduplicated.map(el => ({
+      tag: el.tagName,
+      classes: el.className,
+      testId: el.getAttribute('data-testid'),
+      role: el.getAttribute('data-message-author-role'),
+      turn: el.getAttribute('data-turn'),
+    })));
 
     let index = 0;
     for (const el of deduplicated) {

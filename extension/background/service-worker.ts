@@ -49,5 +49,11 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
     return true;
   }
 
+  // Forward CONVERSATION_UPDATED to all side panel views for instant UI refresh
+  if (request.type === 'CONVERSATION_UPDATED') {
+    chrome.runtime.sendMessage(request).catch(() => {});
+    return true;
+  }
+
   return false;
 });
