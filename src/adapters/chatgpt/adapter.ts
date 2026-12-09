@@ -5,7 +5,7 @@ function deepQuerySelectorAll(root: Document | ShadowRoot | Element, selector: s
   const results: Element[] = [];
   const elements = root.querySelectorAll(selector);
   results.push(...Array.from(elements));
-  
+
   // Recursively search Shadow DOM
   const allElements = root.querySelectorAll('*');
   for (const el of Array.from(allElements)) {
@@ -19,7 +19,7 @@ function deepQuerySelectorAll(root: Document | ShadowRoot | Element, selector: s
 function deepQuerySelector(root: Document | ShadowRoot | Element, selector: string): Element | null {
   const direct = root.querySelector(selector);
   if (direct) return direct;
-  
+
   const allElements = root.querySelectorAll('*');
   for (const el of Array.from(allElements)) {
     if (el.shadowRoot) {
@@ -35,10 +35,13 @@ export class ChatGPTAdapter extends BaseAdapter {
   readonly name = 'ChatGPT';
 
   detect(url = window.location.href, doc: Document = document): boolean {
-    const isUrlMatch = url.includes('chatgpt.com') || url.includes('chat.openai.com') || url.includes('oaistatic.com');
-    
+    const isUrlMatch =
+      url.includes('chatgpt.com') ||
+      url.includes('chat.openai.com') ||
+      url.includes('oaistatic.com');
+
     // Check both light DOM and Shadow DOM
-    const hasDomSignatures = 
+    const hasDomSignatures =
       deepQuerySelector(doc, '[data-message-author-role]') !== null ||
       deepQuerySelector(doc, '[data-message-id]') !== null ||
       deepQuerySelector(doc, '[data-testid^="conversation-turn"]') !== null ||
@@ -46,7 +49,9 @@ export class ChatGPTAdapter extends BaseAdapter {
       deepQuerySelector(doc, '.agent-turn, .user-turn') !== null ||
       deepQuerySelector(doc, '#prompt-textarea') !== null ||
       deepQuerySelector(doc, 'div[class*="conversation-turn"]') !== null ||
-      deepQuerySelector(doc, 'div[class*="group/conversation-turn"]') !== null;
+      deepQuerySelector(doc, 'div[class*="group/conversation-turn"]') !== null ||
+      deepQuerySelector(doc, 'div[class*="message"]') !== null ||
+      deepQuerySelector(doc, 'article') !== null;
 
     return isUrlMatch || hasDomSignatures;
   }
@@ -66,12 +71,22 @@ export class ChatGPTAdapter extends BaseAdapter {
       '.agent-turn',
       '.user-turn',
       '[data-message-id]',
-      
+
       // Article/wrapper patterns
       'article[data-testid]',
       'div[class*="turn"]',
       'div[class*="message"]',
-      
+
+      // Additional 2025 patterns
+      'div[role="article"]',
+      'div[role="presentation"][class*="message"]',
+      '[class*="message-content"]',
+      '[class*="message-text"]',
+      '[class*="conversation-message"]',
+      '[class*="chat-message"]',
+      '[class*="user-message"]',
+      '[class*="assistant-message"]',
+
       // Legacy/fallback
       '.text-message',
       '.markdown',
@@ -81,12 +96,22 @@ export class ChatGPTAdapter extends BaseAdapter {
     // Search both light DOM and Shadow DOM
     let turnElements = deepQuerySelectorAll(doc, TURN_SELECTORS) as HTMLElement[];
 
+    console.log('[ChatGPTAdapter] Primary selector matches:', turnElements.length);
+
+    // BROAD SCAN FALLBACK: if no turns found with specific selectors,
+    // scan all elements for message-like patterns
+    if (turnElements.length === 0) {
+      console.log('[ChatGPTAdapter] No primary matches — running broad scan fallback');
+      turnElements = this.broadScanForMessages(doc);
+      console.log('[ChatGPTAdapter] Broad scan found:', turnElements.length);
+    }
+
     // Deduplicate: keep only outermost elements
     const deduplicated = turnElements.filter((el) => {
       return !turnElements.some((other) => other !== el && other.contains(el));
     });
 
-    // Sort by document order (including Shadow DOM order approximation)
+    // Sort by document order
     deduplicated.sort((a, b) => {
       const pos = a.compareDocumentPosition(b);
       if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
@@ -94,12 +119,13 @@ export class ChatGPTAdapter extends BaseAdapter {
       return 0;
     });
 
-    console.log('[ChatGPTAdapter] Found turn elements:', deduplicated.length, deduplicated.map(el => ({
+    console.log('[ChatGPTAdapter] Final turn elements:', deduplicated.length, deduplicated.map(el => ({
       tag: el.tagName,
-      classes: el.className,
+      classes: el.className.slice(0, 80),
       testId: el.getAttribute('data-testid'),
       role: el.getAttribute('data-message-author-role'),
       turn: el.getAttribute('data-turn'),
+      textLen: (el.textContent || '').trim().length,
     })));
 
     let index = 0;
@@ -137,6 +163,84 @@ export class ChatGPTAdapter extends BaseAdapter {
     };
   }
 
+  /**
+   * Broad scan fallback: finds message-like elements when specific selectors fail.
+   * Looks for any element with role/message attributes or substantial text content
+   * in message-like containers.
+   */
+  private broadScanForMessages(doc: Document): HTMLElement[] {
+    const candidates: HTMLElement[] = [];
+
+    // 1. Any element with message/turn/role attributes
+    const attrSelectors = [
+      '[data-message-author-role]',
+      '[data-turn]',
+      '[data-message-id]',
+      '[data-testid*="message"]',
+      '[data-testid*="turn"]',
+      '[data-testid*="conversation"]',
+    ];
+    for (const sel of attrSelectors) {
+      try {
+        const found = doc.querySelectorAll(sel);
+        candidates.push(...Array.from(found) as HTMLElement[]);
+      } catch {
+        // Ignore invalid selectors
+      }
+    }
+
+    // 2. Any div/article with message-like class names
+    const classSelectors = [
+      'div[class*="message"]',
+      'div[class*="turn"]',
+      'div[class*="conversation"]',
+      'div[class*="chat"]',
+      'article',
+      'div[role="article"]',
+    ];
+    for (const sel of classSelectors) {
+      try {
+        const found = doc.querySelectorAll(sel);
+        candidates.push(...Array.from(found) as HTMLElement[]);
+      } catch {
+        // Ignore invalid selectors
+      }
+    }
+
+    // 3. Filter: only elements with substantial text content (> 5 chars)
+    const withText = candidates.filter((el) => {
+      const text = (el.textContent || '').trim();
+      return text.length > 5;
+    });
+
+    // 4. Exclude obvious UI chrome (nav, header, footer, sidebar, buttons)
+    const filtered = withText.filter((el) => {
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'nav' || tag === 'header' || tag === 'footer') return false;
+      const classes = (el.className || '').toLowerCase();
+      if (
+        classes.includes('nav') ||
+        classes.includes('sidebar') ||
+        classes.includes('header') ||
+        classes.includes('footer') ||
+        classes.includes('toolbar') ||
+        classes.includes('button') ||
+        classes.includes('composer') ||
+        classes.includes('input')
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    // 5. Deduplicate: keep only outermost
+    const deduped = filtered.filter((el, idx, arr) => {
+      return !arr.some((other, otherIdx) => otherIdx !== idx && other.contains(el));
+    });
+
+    return deduped;
+  }
+
   async injectPrompt(prompt: string, doc: Document = document): Promise<boolean> {
     const view = doc.defaultView || window;
     const composer =
@@ -159,7 +263,6 @@ export class ChatGPTAdapter extends BaseAdapter {
     }
 
     // 2. For ChatGPT's contenteditable Lexical editor:
-    // Step A: Focus and select existing contents
     try {
       const selection = view.getSelection();
       if (selection) {
@@ -175,7 +278,7 @@ export class ChatGPTAdapter extends BaseAdapter {
       // Ignore
     }
 
-    // Step B: Dispatch synthetic paste event with DataTransfer (Meta's Lexical natively handles paste)
+    // Step B: Dispatch synthetic paste event with DataTransfer
     let pasteWorked = false;
     try {
       const dt = new (view.DataTransfer || DataTransfer)();
@@ -185,7 +288,6 @@ export class ChatGPTAdapter extends BaseAdapter {
         cancelable: true,
         clipboardData: dt,
       });
-      // Target either inner paragraph or root composer
       const target = composer.querySelector('p') || composer;
       target.dispatchEvent(pasteEvt);
       if (composer.textContent && composer.textContent.trim().length > 0 && !composer.textContent.includes('Ask ChatGPT')) {
@@ -195,7 +297,7 @@ export class ChatGPTAdapter extends BaseAdapter {
       pasteWorked = false;
     }
 
-    // Step C: Line-by-line native execCommand so Lexical / ProseMirror mutation observer registers all blocks
+    // Step C: Line-by-line native execCommand
     if (!pasteWorked && doc.execCommand) {
       try {
         const lines = prompt.split('\n');
@@ -215,7 +317,7 @@ export class ChatGPTAdapter extends BaseAdapter {
       }
     }
 
-    // Step D: Fallback paragraph injection if execCommand did not populate
+    // Step D: Fallback paragraph injection
     if (!pasteWorked || !composer.textContent?.trim() || composer.textContent.includes('Ask ChatGPT')) {
       composer.innerHTML = '';
       const lines = prompt.split('\n');
@@ -230,7 +332,7 @@ export class ChatGPTAdapter extends BaseAdapter {
       });
     }
 
-    // Step E: Dispatch beforeinput, input, and change events so React/Lexical synchronize
+    // Step E: Dispatch beforeinput, input, and change events
     try {
       const dt = new (view.DataTransfer || DataTransfer)();
       dt.setData('text/plain', prompt);
@@ -248,7 +350,7 @@ export class ChatGPTAdapter extends BaseAdapter {
     composer.dispatchEvent(inputEvt);
     composer.dispatchEvent(new view.Event('change', { bubbles: true }));
 
-    // Step F: Activate the Send button by removing disabled attributes
+    // Step F: Activate the Send button
     const activateSendButton = () => {
       const sendButtonSelectors = [
         'button[data-testid="send-button"]',
@@ -301,10 +403,12 @@ export class ChatGPTAdapter extends BaseAdapter {
     if (testId.includes('user') || testId.includes('human')) return 'user';
     if (testId.includes('assistant') || testId.includes('agent') || testId.includes('bot')) return 'assistant';
 
+    // Heuristic: if element contains .markdown, it's likely assistant
     if (element.querySelector('.markdown') || element.classList.contains('markdown')) {
       return 'assistant';
     }
 
+    // Heuristic: if element contains .whitespace-pre-wrap, it's likely user
     if (element.querySelector('.whitespace-pre-wrap') || element.classList.contains('whitespace-pre-wrap')) {
       return 'user';
     }
